@@ -16,6 +16,7 @@ Drop it into any Go service that needs email + password authentication, plug in 
 - [Quick Start](#quick-start)
 - [How It Works](#how-it-works)
 - [API Reference](#api-reference)
+- [Errors](#errors)
 - [Implementing `UserProvider`](#implementing-userprovider)
 - [Examples](#examples)
   - [In-memory storage (runnable)](#in-memory-storage-runnable)
@@ -24,6 +25,7 @@ Drop it into any Go service that needs email + password authentication, plug in 
 - [Verifying Tokens](#verifying-tokens)
 - [Token Details & Limitations](#token-details--limitations)
 - [Development](#development)
+- [Changelog](#changelog)
 - [License](#license)
 
 ---
@@ -32,6 +34,9 @@ Drop it into any Go service that needs email + password authentication, plug in 
 
 - ✅ User registration with bcrypt password hashing
 - ✅ User login that returns a signed JWT (HS256)
+- ✅ Exported errors you can check with `errors.Is`
+- ✅ Input validation and email normalization built in
+- ✅ Unknown email and wrong password look the same, so registered emails are not revealed
 - ✅ Interface-driven design: bring your own database
 - ✅ No dependency on any specific database or web framework
 - ✅ Small public API: `auth.New`, `Register`, `Login`
@@ -56,7 +61,7 @@ Packages you will import:
 | Import path | What it gives you |
 |---|---|
 | `github.com/MahmudovMZ/sso-auth` | `auth.New`: the entry point |
-| `github.com/MahmudovMZ/sso-auth/pkg/models` | `models.User`: the struct your storage saves and loads |
+| `github.com/MahmudovMZ/sso-auth/pkg/models` | `models.User` and the library's errors (`models.ErrInvalidCredentials`, ...) |
 
 Everything under `internal/` is an implementation detail and cannot be imported from your code.
 
@@ -67,6 +72,7 @@ Everything under `internal/` is an implementation detail and cannot be imported 
 ```go
 import (
     auth "github.com/MahmudovMZ/sso-auth"
+    "github.com/MahmudovMZ/sso-auth/pkg/models"
 )
 
 // 1. storage is your type that implements SaveUser and UserByEmail (see below).
@@ -76,14 +82,15 @@ if err != nil {
 }
 
 // 2. Register a user.
-if err := authService.Register(ctx, "user@example.com", "securepassword"); err != nil {
-    log.Println("registration failed:", err)
+err = authService.Register(ctx, "user@example.com", "securepassword")
+if errors.Is(err, models.ErrUserAlreadyExists) {
+    log.Println("this email is already taken")
 }
 
 // 3. Log in and get a JWT.
 token, err := authService.Login(ctx, "user@example.com", "securepassword")
-if err != nil {
-    log.Println("login failed:", err)
+if errors.Is(err, models.ErrInvalidCredentials) {
+    log.Println("wrong email or password")
 }
 fmt.Println("token:", token)
 ```
@@ -99,13 +106,15 @@ Your App
 auth.New(storage, secretKey)
    │
    ├── Register(ctx, email, password)
-   │      └── bcrypt.Hash(password) → new models.User{ID: uuid, ...} → storage.SaveUser(user)
+   │      └── normalize + validate email, validate password
+   │          → bcrypt.Hash(password) → new models.User{ID: uuid, ...} → storage.SaveUser(user)
    │
    └── Login(ctx, email, password)
-          └── storage.UserByEmail(email) → bcrypt.Compare(password, hash) → JWT (HS256, 24h)
+          └── normalize + validate email, validate password
+              → storage.UserByEmail(email) → bcrypt.Compare(password, hash) → JWT (HS256, 24h)
 ```
 
-bcrypt hashing, UUID generation and JWT signing all happen inside the library. You only write the storage layer.
+Validation, email normalization, bcrypt hashing, UUID generation and JWT signing all happen inside the library. You only write the storage layer.
 
 ---
 
@@ -125,11 +134,11 @@ Creates the authentication service. Returns an error if `secretKey` is empty.
 func (s *AuthService) Register(ctx context.Context, email, password string) error
 ```
 
-1. Hashes `password` with bcrypt (default cost).
-2. Builds a `models.User` with a new random `uuid.UUID`, the `email`, the hash, and `CreatedAt`/`UpdatedAt` set to now.
-3. Calls `storage.SaveUser`. Any error from your storage is returned unchanged.
-
-> The library does **not** validate the email format or password strength, and does **not** check whether the email is already taken. Do that before calling `Register`, or enforce it in your database (for example, with a `UNIQUE` constraint).
+1. Normalizes the email: trims spaces and converts it to lower case.
+2. Validates the input. On invalid input it returns a [validation error](#errors) and does not touch the storage.
+3. Hashes `password` with bcrypt (default cost). The password itself is never changed: spaces and case in it matter.
+4. Builds a `models.User` with a new random `uuid.UUID`, the normalized email, the hash, and `CreatedAt`/`UpdatedAt` set to now.
+5. Calls `storage.SaveUser`. Any error from your storage is returned unchanged, so `models.ErrUserAlreadyExists` from your storage reaches the caller.
 
 ### `Login`
 
@@ -137,11 +146,12 @@ func (s *AuthService) Register(ctx context.Context, email, password string) erro
 func (s *AuthService) Login(ctx context.Context, email, password string) (string, error)
 ```
 
-1. Calls `storage.UserByEmail`. Any error from your storage (such as "not found") is returned unchanged.
-2. Compares `password` with the stored bcrypt hash. A wrong password returns an error.
-3. On success, returns a signed JWT that is valid for 24 hours.
+1. Normalizes and validates the input exactly like `Register`.
+2. Calls `storage.UserByEmail` with the normalized email.
+3. Compares `password` with the stored bcrypt hash.
+4. On success, returns a signed JWT that is valid for 24 hours.
 
-> When you expose `Login` to clients, answer every error with the same generic message (for example, `401 invalid credentials`). That way an attacker cannot tell "no such user" from "wrong password".
+An **unknown email and a wrong password both return `models.ErrInvalidCredentials`**, with the same error text. That way an attacker cannot use `Login` to find out which emails are registered. Any other error means that something failed (for example, your storage), and it is wrapped with context.
 
 ### `models.User`
 
@@ -149,7 +159,7 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (string
 type User struct {
     ID           uuid.UUID // generated on Register
     Username     string    // optional, not set by the library
-    Email        string    // login identifier
+    Email        string    // login identifier, always normalized (lower case, no surrounding spaces)
     PasswordHash []byte    // bcrypt hash
     CreatedAt    time.Time
     UpdatedAt    time.Time
@@ -173,6 +183,33 @@ The interface also makes your handlers easy to test with a fake.
 
 ---
 
+## Errors
+
+All errors live in `pkg/models`. They may be wrapped with extra context, so always check them with `errors.Is`, never by comparing strings.
+
+| Error | Returned by | When |
+|---|---|---|
+| `ErrInvalidCredentials` | `Login` | Unknown email or wrong password |
+| `ErrUserAlreadyExists` | your `SaveUser`, passed through by `Register` | The email is already taken |
+| `ErrUserNotFound` | your `UserByEmail` (`Login` turns it into `ErrInvalidCredentials`) | No user has this email |
+| `ErrEmptyEmail` | `Register`, `Login` | The email is empty or only spaces |
+| `ErrWrongEmailFormat` | `Register`, `Login` | The email has no `@` |
+| `ErrEmptyPassword` | `Register`, `Login` | The password is empty |
+| `ErrPassIsTooLong` | `Register`, `Login` | The password is longer than 72 **bytes** (the bcrypt limit; a Cyrillic letter takes 2 bytes) |
+
+Typical mapping to HTTP status codes:
+
+| Error | Status |
+|---|---|
+| validation errors (`ErrEmptyEmail`, `ErrWrongEmailFormat`, `ErrEmptyPassword`, `ErrPassIsTooLong`) | `400 Bad Request` |
+| `ErrUserAlreadyExists` | `409 Conflict` |
+| `ErrInvalidCredentials` | `401 Unauthorized` |
+| anything else | `500 Internal Server Error` (log it, do not show it to the user) |
+
+What the library validates is deliberately minimal: an email must contain `@`, and a password must be 1 to 72 bytes. Rules such as a **minimum password length** are your application's policy: check them before calling `Register`.
+
+---
+
 ## Implementing `UserProvider`
 
 `sso-auth` does not care which database you use. Your storage type needs two methods:
@@ -186,10 +223,15 @@ type UserProvider interface {
 
 Rules your implementation must follow:
 
-- `SaveUser` must persist at least `ID`, `Email`, `PasswordHash` and `CreatedAt`. It should return an error if the email already exists.
-- `UserByEmail` must return **either** a non-nil `*models.User` **or** a non-nil error. Returning `nil, nil` makes `Login` panic.
+- **`SaveUser`** must persist at least `ID`, `Email`, `PasswordHash` and `CreatedAt`. If the email is already taken, it must return `models.ErrUserAlreadyExists` (wrapping it with `%w` is fine).
+- **`UserByEmail`** must return the user if it exists. If it does not, it must return `models.ErrUserNotFound` (wrapping it with `%w` is fine).
+- **`UserByEmail` must never return `nil, nil`.** Return either a user or an error. If it does return `nil, nil`, `Login` fails with an error instead of logging anyone in.
 - `UserByEmail` must return the `PasswordHash` exactly as it was saved.
+- Any other error (database down, timeout) can be returned as is. The library wraps it and does **not** turn it into `ErrInvalidCredentials`.
+- Emails arrive **already normalized** (trimmed and lower-cased), so you can compare them directly. A `UNIQUE` constraint on the email column is still recommended.
 - Store `PasswordHash` as binary (`BYTEA`, `BLOB`) or as text. A bcrypt hash is plain ASCII, so either works.
+
+> **Upgrading from v0.3.x?** Since v0.4.0, emails are normalized. If your database already has emails with upper-case letters or surrounding spaces, normalize those rows (for example, `UPDATE users SET email = lower(trim(email))`), or those users will not be able to log in. See the [changelog](CHANGELOG.md).
 
 ---
 
@@ -213,11 +255,6 @@ import (
     "github.com/MahmudovMZ/sso-auth/pkg/models"
 )
 
-var (
-    ErrUserExists   = errors.New("user already exists")
-    ErrUserNotFound = errors.New("user not found")
-)
-
 type MemoryStorage struct {
     mu    sync.RWMutex
     users map[string]models.User // key: email
@@ -231,7 +268,7 @@ func (s *MemoryStorage) SaveUser(_ context.Context, user *models.User) error {
     s.mu.Lock()
     defer s.mu.Unlock()
     if _, ok := s.users[user.Email]; ok {
-        return ErrUserExists
+        return models.ErrUserAlreadyExists
     }
     s.users[user.Email] = *user
     return nil
@@ -242,7 +279,7 @@ func (s *MemoryStorage) UserByEmail(_ context.Context, email string) (*models.Us
     defer s.mu.RUnlock()
     user, ok := s.users[email]
     if !ok {
-        return nil, ErrUserNotFound
+        return nil, models.ErrUserNotFound
     }
     return &user, nil
 }
@@ -255,7 +292,8 @@ func main() {
         log.Fatal(err)
     }
 
-    if err := authService.Register(ctx, "alice@example.com", "s3cret-pass"); err != nil {
+    // The email is normalized: it is stored as "alice@example.com".
+    if err := authService.Register(ctx, "  Alice@Example.com ", "s3cret-pass"); err != nil {
         log.Fatal(err)
     }
 
@@ -265,9 +303,14 @@ func main() {
     }
     fmt.Println("token:", token)
 
-    if _, err := authService.Login(ctx, "alice@example.com", "wrong"); err != nil {
-        fmt.Println("wrong password rejected:", err != nil)
-    }
+    _, err = authService.Login(ctx, "alice@example.com", "wrong")
+    fmt.Println("wrong password:", errors.Is(err, models.ErrInvalidCredentials))
+
+    _, err = authService.Login(ctx, "nobody@example.com", "s3cret-pass")
+    fmt.Println("unknown email:", errors.Is(err, models.ErrInvalidCredentials))
+
+    err = authService.Register(ctx, "ALICE@example.com", "another-pass")
+    fmt.Println("duplicate email:", errors.Is(err, models.ErrUserAlreadyExists))
 }
 ```
 
@@ -302,11 +345,6 @@ import (
     _ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver
 )
 
-var (
-    ErrUserExists   = errors.New("user already exists")
-    ErrUserNotFound = errors.New("user not found")
-)
-
 type PostgresStorage struct {
     db *sql.DB
 }
@@ -330,7 +368,7 @@ func (s *PostgresStorage) SaveUser(ctx context.Context, u *models.User) error {
     )
     var pgErr *pgconn.PgError
     if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation
-        return ErrUserExists
+        return models.ErrUserAlreadyExists
     }
     if err != nil {
         return fmt.Errorf("save user: %w", err)
@@ -345,7 +383,7 @@ func (s *PostgresStorage) UserByEmail(ctx context.Context, email string) (*model
          FROM users WHERE email = $1`, email,
     ).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.CreatedAt, &u.UpdatedAt)
     if errors.Is(err, sql.ErrNoRows) {
-        return nil, ErrUserNotFound
+        return nil, models.ErrUserNotFound
     }
     if err != nil {
         return nil, fmt.Errorf("user by email: %w", err)
@@ -366,7 +404,7 @@ authService, err := auth.New(store, os.Getenv("JWT_SECRET"))
 
 ### HTTP handlers with `net/http`
 
-`POST /register` and `POST /login` endpoints, plus a protected `GET /me` route. `ParseToken` comes from [Verifying Tokens](#verifying-tokens).
+`POST /register` and `POST /login` endpoints, plus a protected `GET /me` route. `MemoryStorage` comes from the [in-memory example](#in-memory-storage-runnable), and `ParseToken` comes from [Verifying Tokens](#verifying-tokens).
 
 ```go
 type Authenticator interface {
@@ -379,23 +417,39 @@ type credentials struct {
     Password string `json:"password"`
 }
 
+// isValidationError reports whether err means "the client sent bad input".
+func isValidationError(err error) bool {
+    return errors.Is(err, models.ErrEmptyEmail) ||
+        errors.Is(err, models.ErrWrongEmailFormat) ||
+        errors.Is(err, models.ErrEmptyPassword) ||
+        errors.Is(err, models.ErrPassIsTooLong)
+}
+
 func registerHandler(svc Authenticator) http.HandlerFunc {
     return func(w http.ResponseWriter, r *http.Request) {
         var c credentials
-        if err := json.NewDecoder(r.Body).Decode(&c); err != nil || c.Email == "" || len(c.Password) < 8 {
-            http.Error(w, "invalid request", http.StatusBadRequest)
+        if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+            http.Error(w, "invalid JSON", http.StatusBadRequest)
             return
         }
+        // Minimum length is the application's policy, not the library's.
+        if len(c.Password) < 8 {
+            http.Error(w, "password must be at least 8 characters", http.StatusBadRequest)
+            return
+        }
+
         err := svc.Register(r.Context(), c.Email, c.Password)
-        if errors.Is(err, ErrUserExists) { // the error your storage returns
+        switch {
+        case err == nil:
+            w.WriteHeader(http.StatusCreated)
+        case isValidationError(err):
+            http.Error(w, err.Error(), http.StatusBadRequest)
+        case errors.Is(err, models.ErrUserAlreadyExists):
             http.Error(w, "user already exists", http.StatusConflict)
-            return
-        }
-        if err != nil {
+        default:
+            log.Println("register:", err)
             http.Error(w, "internal error", http.StatusInternalServerError)
-            return
         }
-        w.WriteHeader(http.StatusCreated)
     }
 }
 
@@ -403,17 +457,23 @@ func loginHandler(svc Authenticator) http.HandlerFunc {
     return func(w http.ResponseWriter, r *http.Request) {
         var c credentials
         if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
-            http.Error(w, "invalid request", http.StatusBadRequest)
+            http.Error(w, "invalid JSON", http.StatusBadRequest)
             return
         }
+
         token, err := svc.Login(r.Context(), c.Email, c.Password)
-        if err != nil {
-            // Same answer for "no such user" and "wrong password".
-            http.Error(w, "invalid credentials", http.StatusUnauthorized)
-            return
+        switch {
+        case err == nil:
+            w.Header().Set("Content-Type", "application/json")
+            json.NewEncoder(w).Encode(map[string]string{"token": token})
+        case isValidationError(err):
+            http.Error(w, err.Error(), http.StatusBadRequest)
+        case errors.Is(err, models.ErrInvalidCredentials):
+            http.Error(w, "invalid email or password", http.StatusUnauthorized)
+        default:
+            log.Println("login:", err)
+            http.Error(w, "internal error", http.StatusInternalServerError)
         }
-        w.Header().Set("Content-Type", "application/json")
-        json.NewEncoder(w).Encode(map[string]string{"token": token})
     }
 }
 
@@ -529,9 +589,8 @@ Current limitations, to plan around:
 - **Fixed lifetime.** The 24-hour expiry cannot be changed yet.
 - **No verification helper.** Validate tokens yourself, as shown in [Verifying Tokens](#verifying-tokens).
 - **No refresh tokens, logout or revocation.** A token stays valid until it expires. If you need to revoke tokens, keep a denylist in your own storage.
-- **No input validation.** Check email format and password length before calling `Register`. bcrypt only uses the **first 72 bytes** of a password, and `Register` returns an error for anything longer.
-- **Email uniqueness is your job.** Enforce it in `SaveUser` or with a database constraint.
-- **Raw errors.** `Login` returns your storage's error for an unknown user and a bcrypt error for a wrong password. There are no exported sentinel errors yet, so treat any `Login` error as "invalid credentials".
+- **Minimal validation.** The library only checks that the email contains `@` and that the password is 1–72 bytes. Stricter rules (minimum password length, email format) are up to your application.
+- **No timing protection.** `Login` answers faster for an unknown email than for a wrong password, because it skips the slow bcrypt check. The error is the same, but response time can still hint whether an email is registered. Rate-limit your login endpoint.
 - **Shared secret.** Every service that verifies tokens needs the same secret. If it leaks, anyone can mint valid tokens, so rotate it if that happens.
 
 ---
@@ -547,7 +606,7 @@ cd sso-auth
 ```
 
 ```bash
-go test ./...
+go test -race ./...
 ```
 
 ```bash
@@ -559,14 +618,23 @@ Project layout:
 ```
 .
 ├── auth.go                    # public entry point: auth.New
-├── pkg/models/user.go         # public User model
+├── auth_test.go               # integration tests for the whole flow
+├── pkg/models/
+│   ├── user.go                # public User model
+│   └── errors.go              # public errors
 └── internal/
-    ├── service/               # Register / Login logic and the UserProvider interface
+    ├── service/               # Register / Login logic, validation, UserProvider interface
     ├── hasher/                # bcrypt PasswordHasher
     └── lib/jwt/               # HS256 token issuing
 ```
 
 CI runs `go vet` and the tests with `-race` on every push and pull request to `main` ([workflow](.github/workflows/ci.yml)).
+
+---
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ---
 

@@ -34,8 +34,8 @@ func (m *mockHasher) Hash(password string) ([]byte, error) {
 	return []byte("fake_hash"), nil
 }
 
-func (m *mockHasher) Compare(password string, hash []byte) (bool, error) {
-	return true, nil
+func (m *mockHasher) Compare(password string, hash []byte) error {
+	return nil // nil means "password matches"
 }
 
 func TestAuthService_Register(t *testing.T) {
