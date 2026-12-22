@@ -47,7 +47,7 @@ func TestNew_ReturnsPublicServiceType(t *testing.T) {
 	require.Equal(t, 2, newType.NumOut(), "New returns (service, error)")
 
 	result := newType.Out(0)
-	require.Equal(t, reflect.Ptr, result.Kind(), "New returns a pointer")
+	require.Equal(t, reflect.Pointer, result.Kind(), "New returns a pointer")
 
 	pkgPath := result.Elem().PkgPath()
 	assert.Equal(t, "github.com/MahmudovMZ/sso-auth", pkgPath, "the returned type must live in package auth")
