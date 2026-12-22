@@ -2,20 +2,28 @@ name: Check PR Source Branch
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
 permissions:
   contents: read
 
 jobs:
   check-source:
-    name: Check PR source is develop
+    name: Check PR source branch
     runs-on: ubuntu-latest
     steps:
-      - name: Verify head branch is develop
+      - name: Verify source branch policy
         run: |
-          if [ "${{ github.head_ref }}" != "develop" ]; then
-            echo "ERROR: PR to main allowed only from develop branch (now: ${{ github.head_ref }})"
+          base="${{ github.base_ref }}"
+          head="${{ github.head_ref }}"
+          echo "base=$base head=$head"
+
+          if [ "$base" = "main" ] && [ "$head" != "develop" ]; then
+            echo "ERROR: PR into main is allowed ONLY from develop."
             exit 1
           fi
-          echo "OK: PR came from develop"
+
+          if [ "$base" = "develop" ] && [ "$head" = "develop" ]; then
+            echo "ERROR: PR into develop from develop is not allowed."
+            exit 1
+          fi

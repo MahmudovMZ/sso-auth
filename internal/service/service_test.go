@@ -39,16 +39,16 @@ func (m *mockHasher) Compare(password string, hash []byte) error {
 }
 
 func TestAuthService_Register(t *testing.T) {
-	//Arrange
+	// Arrange
 	storage := &mockStorage{}
 	hasher := &mockHasher{}
 	tokens := &mockTockenManager{}
 	s := NewAuthService(storage, hasher, tokens)
 
-	//Act
+	// Act
 	err := s.Register(context.Background(), "test@email.com", "password123")
 
-	//Assert
+	// Assert
 	assert.NoError(t, err)
 }
 
@@ -66,28 +66,28 @@ func (m *mockErrorStorage) SaveUser(ctx context.Context, user *models.User) erro
 }
 
 func TestAuthService_Register2(t *testing.T) {
-	//Arrange
+	// Arrange
 	storage2 := &mockErrorStorage{}
 	hasher2 := &mockHasher{}
 	tokens := &mockTockenManager{}
 	s := NewAuthService(storage2, hasher2, tokens)
 
-	//Act
+	// Act
 	err := s.Register(context.Background(), "test@email.com", "123")
 
-	//Assert
+	// Assert
 	require.Error(t, err)
 	assert.Equal(t, "database connection failed", err.Error())
 }
 
 func TestAuthServiceLogin(t *testing.T) {
-	//Arrange
+	// Arrange
 	storage3 := &mockStorage{}
 	hasher3 := &mockHasher{}
 	tokens := &mockTockenManager{}
 
 	s := NewAuthService(storage3, hasher3, tokens)
-	//Act
+	// Act
 	token, err := s.Login(context.Background(), "test@email.com", "password123")
 
 	assert.NoError(t, err)
