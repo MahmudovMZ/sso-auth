@@ -8,6 +8,22 @@ Until v1.0.0, minor versions may contain behavior changes; they are always liste
 
 ## [Unreleased]
 
+### Added
+
+- `auth.Service`: the public service type returned by `auth.New`. You can now name it in your own code,
+  for example in a struct field or a function parameter. It exposes only `Register` and `Login`;
+  internal changes no longer leak into the public API.
+- `auth.UserProvider`: the public name of the storage interface. It is an alias of the internal
+  definition, so there is a single source of truth for the contract, and its doc comment lists
+  the rules an implementation must follow.
+- Compatibility tests for the public API (`auth_api_test.go`).
+
+### Changed
+
+- `auth.New` now accepts `auth.UserProvider` and returns `*auth.Service` instead of a type from an
+  internal package. Existing code keeps compiling without changes: `Register` and `Login` have the
+  same signatures, and errors are passed through unchanged.
+
 ## [0.4.0]
 
 ### Added

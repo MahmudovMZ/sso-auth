@@ -60,7 +60,7 @@ Packages you will import:
 
 | Import path | What it gives you |
 |---|---|
-| `github.com/MahmudovMZ/sso-auth` | `auth.New`: the entry point |
+| `github.com/MahmudovMZ/sso-auth` | `auth.New` (the entry point), `auth.Service` and `auth.UserProvider` |
 | `github.com/MahmudovMZ/sso-auth/pkg/models` | `models.User` and the library's errors (`models.ErrInvalidCredentials`, ...) |
 
 Everything under `internal/` is an implementation detail and cannot be imported from your code.
@@ -123,15 +123,15 @@ Validation, email normalization, bcrypt hashing, UUID generation and JWT signing
 ### `auth.New`
 
 ```go
-func New(storage UserProvider, secretKey string) (*AuthService, error)
+func New(storage UserProvider, secretKey string) (*Service, error)
 ```
 
-Creates the authentication service. Returns an error if `secretKey` is empty.
+Creates the authentication service. If `secretKey` is empty, it returns an error and a `nil` service.
 
 ### `Register`
 
 ```go
-func (s *AuthService) Register(ctx context.Context, email, password string) error
+func (s *Service) Register(ctx context.Context, email, password string) error
 ```
 
 1. Normalizes the email: trims spaces and converts it to lower case.
@@ -143,7 +143,7 @@ func (s *AuthService) Register(ctx context.Context, email, password string) erro
 ### `Login`
 
 ```go
-func (s *AuthService) Login(ctx context.Context, email, password string) (string, error)
+func (s *Service) Login(ctx context.Context, email, password string) (string, error)
 ```
 
 1. Normalizes and validates the input exactly like `Register`.
@@ -168,7 +168,19 @@ type User struct {
 
 ### Holding the service in your own types
 
-`auth.New` returns a type from an `internal` package, so you cannot name it in your code. Store the service in a variable, or, better, behind a small interface you define:
+`auth.New` returns `*auth.Service`, so you can keep the service in a struct field or pass it to functions:
+
+```go
+type Handler struct {
+    auth *auth.Service
+}
+
+func NewHandler(svc *auth.Service) *Handler {
+    return &Handler{auth: svc}
+}
+```
+
+For unit tests of your own handlers, you can still hide it behind a small interface and pass a fake. `*auth.Service` satisfies it:
 
 ```go
 type Authenticator interface {
@@ -176,10 +188,8 @@ type Authenticator interface {
     Login(ctx context.Context, email, password string) (string, error)
 }
 
-var svc Authenticator = authService
+var _ Authenticator = (*auth.Service)(nil)
 ```
-
-The interface also makes your handlers easy to test with a fake.
 
 ---
 
@@ -212,13 +222,19 @@ What the library validates is deliberately minimal: an email must contain `@`, a
 
 ## Implementing `UserProvider`
 
-`sso-auth` does not care which database you use. Your storage type needs two methods:
+`sso-auth` does not care which database you use. Your storage type implements `auth.UserProvider`, which has two methods:
 
 ```go
 type UserProvider interface {
     SaveUser(ctx context.Context, user *models.User) error
     UserByEmail(ctx context.Context, email string) (*models.User, error)
 }
+```
+
+Add a compile-time check next to your type. If a method is missing or has the wrong signature, your code will not compile:
+
+```go
+var _ auth.UserProvider = (*PostgresStorage)(nil)
 ```
 
 Rules your implementation must follow:
@@ -404,7 +420,7 @@ authService, err := auth.New(store, os.Getenv("JWT_SECRET"))
 
 ### HTTP handlers with `net/http`
 
-`POST /register` and `POST /login` endpoints, plus a protected `GET /me` route. `MemoryStorage` comes from the [in-memory example](#in-memory-storage-runnable), and `ParseToken` comes from [Verifying Tokens](#verifying-tokens).
+`POST /register` and `POST /login` endpoints, plus a protected `GET /me` route. The handlers take an `Authenticator` interface instead of `*auth.Service`, so you can test them with a fake. `MemoryStorage` comes from the [in-memory example](#in-memory-storage-runnable), and `ParseToken` comes from [Verifying Tokens](#verifying-tokens).
 
 ```go
 type Authenticator interface {
@@ -617,8 +633,9 @@ Project layout:
 
 ```
 .
-├── auth.go                    # public entry point: auth.New
+├── auth.go                    # public API: auth.New, auth.Service, auth.UserProvider
 ├── auth_test.go               # integration tests for the whole flow
+├── auth_api_test.go           # public API compatibility tests
 ├── pkg/models/
 │   ├── user.go                # public User model
 │   └── errors.go              # public errors
