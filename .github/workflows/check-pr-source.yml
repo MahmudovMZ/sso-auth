@@ -4,26 +4,55 @@ on:
   pull_request:
     branches: [main, develop]
 
+concurrency:
+  group: pr-source-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
-  check-source:
+  check-pr-source:
     name: Check PR source branch
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+
     steps:
-      - name: Verify source branch policy
+      - name: Enforce branch flow
         run: |
-          base="${{ github.base_ref }}"
-          head="${{ github.head_ref }}"
-          echo "base=$base head=$head"
+          set -euo pipefail
 
-          if [ "$base" = "main" ] && [ "$head" != "develop" ]; then
-            echo "ERROR: PR into main is allowed ONLY from develop."
+          base="${GITHUB_BASE_REF:-}"
+          head="${GITHUB_HEAD_REF:-}"
+
+          if [ -z "$base" ] || [ -z "$head" ]; then
+            echo "ERROR: missing base or head ref"
             exit 1
           fi
 
-          if [ "$base" = "develop" ] && [ "$head" = "develop" ]; then
-            echo "ERROR: PR into develop from develop is not allowed."
-            exit 1
-          fi
+          printf 'base=%s head=%s\n' "$base" "$head"
+
+          case "$base" in
+            develop)
+              case "$head" in
+                feature/*|fix/*|ci/*|docs/*|test/*|refactor/*|chore/*)
+                  printf 'OK: %s -> %s\n' "$head" "$base"
+                  ;;
+                *)
+                  printf 'ERROR: PR into develop must come from feature/, fix/, ci/, docs/, test/, refactor/ or chore/, got %s\n' "$head"
+                  exit 1
+                  ;;
+              esac
+              ;;
+            main)
+              if [ "$head" != "develop" ]; then
+                printf 'ERROR: PR into main must come from develop, got %s\n' "$head"
+                exit 1
+              fi
+              printf 'OK: %s -> %s\n' "$head" "$base"
+              ;;
+            *)
+              printf 'ERROR: unsupported target branch %s\n' "$base"
+              exit 1
+              ;;
+          esac
